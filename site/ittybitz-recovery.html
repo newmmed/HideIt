@@ -1,0 +1,934 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HideIt Recovery — offline decryption</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20viewBox%3D%270%200%20512%20512%27%3E%3Cdefs%3E%3ClinearGradient%20id%3D%27g%27%20x1%3D%270%27%20y1%3D%270%27%20x2%3D%271%27%20y2%3D%271%27%3E%3Cstop%20offset%3D%270%25%27%20stop-color%3D%27%23fbbf24%27%2F%3E%3Cstop%20offset%3D%2720%25%27%20stop-color%3D%27%23f59e0b%27%2F%3E%3Cstop%20offset%3D%27100%25%27%20stop-color%3D%27%23ef4444%27%2F%3E%3C%2FlinearGradient%3E%3Cmask%20id%3D%27k%27%3E%3Crect%20width%3D%27512%27%20height%3D%27512%27%20fill%3D%27%23fff%27%2F%3E%3Ccircle%20cx%3D%27256%27%20cy%3D%27205%27%20r%3D%2751%27%2F%3E%3Cpath%20d%3D%27M230%20205%20L282%20205%20L297%20369%20L215%20369%20Z%27%2F%3E%3C%2Fmask%3E%3C%2Fdefs%3E%3Crect%20width%3D%27512%27%20height%3D%27512%27%20rx%3D%2796%27%20fill%3D%27url%28%23g%29%27%20mask%3D%27url%28%23k%29%27%2F%3E%3C%2Fsvg%3E">
+<!-- Enforces the "no network" promise rather than merely asserting it: this
+     page cannot fetch, load, or send anything anywhere. default-src 'none'
+     blocks every network destination. script-src lists the SHA-256 hash of
+     each of this file's own inline script blocks (pinned by
+     scripts/update-csp-hashes.mjs), so the browser runs exactly those blocks
+     and refuses any injected or altered script. 'wasm-unsafe-eval' lets the
+     page compile its own embedded WebAssembly (the Argon2id core) and
+     nothing else: it does not permit eval() or any other script. style-src
+     'unsafe-inline' covers only this file's own stylesheet and inline style
+     attributes. img-src data: is for the inline tab icon, which is part of
+     this file; it permits no network fetch. A decrypted file is handed to
+     the browser's download mechanism as a blob: URL, which never touches
+     the network. -->
+<meta http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'wasm-unsafe-eval' 'sha256-wfGbzEkL8W9ulC9Qqr9WMZOqlGGIX0xIm+QIlvPIwWc=' 'sha256-zK54E/Rz3UVuFac4f36F8hCJL9dCd1UY4F/oODWq2Ak=' 'sha256-zIOtwKo+8lnlzJqa5cLi8wwxRqZ6dPT257bLy3zMPj4='; style-src 'unsafe-inline'; connect-src 'none'; img-src data:; form-action 'none'; base-uri 'none'">
+<!--
+  ═══════════════════════════════════════════════════════════════════════
+  HideIt Recovery Tool — standalone offline decryption
+  ═══════════════════════════════════════════════════════════════════════
+
+  WHAT THIS IS
+  A single self-contained HTML file that decrypts HideIt files and text.
+  It has no dependencies, makes no
+  network requests, and needs no installation. Open it in any modern
+  browser — from a USB stick, an air-gapped machine, anywhere.
+
+  WHY IT EXISTS
+  Keep a copy of this file next to your encrypted files for offline recovery.
+
+  It decrypts only. It cannot encrypt. That is deliberate: it halves the
+  amount of code you have to trust, and new long-term secrets should be
+  created with the reviewed, tested application.
+
+  COMPATIBILITY
+  This tool reads HideIt's supported encrypted file formats.
+
+  ═══════════════════════════════════════════════════════════════════════
+  Verify this file's integrity before trusting it (recommended):
+      shasum -a 256 ittybitz-recovery.html
+  and compare it with a checksum you trust.
+  ═══════════════════════════════════════════════════════════════════════
+-->
+<style>
+  /* Values mirror the main app's dark theme so this file feels like the same
+     product. Plain CSS, no build step — this file has to keep working,
+     unmodified, for decades. */
+  :root {
+    color-scheme: dark;
+    --background: #000;
+    --foreground: #f4f4f5;
+    --muted-foreground: #a1a1aa;
+    --accent: #f59e0b;
+    --success: rgb(44, 221, 150);
+    --destructive: rgb(220, 40, 40);
+    --motion: 175ms; /* every transition and appear animation, as in the app */
+    --pane-h: 10.5rem; /* the File and Text panes, so switching keeps the height */
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; }
+  body {
+    margin: 0; padding: 0 1rem 4rem; min-height: 100vh;
+    background-color: var(--background);
+    color: var(--foreground);
+    font: 15px/1.55 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+          "Helvetica Neue", Arial, sans-serif;
+    letter-spacing: -0.011em;
+  }
+  .wrap { max-width: 680px; margin: 0 auto; padding-top: 3rem; }
+
+  /* Hero — mirrors the app's h1: 44px, 56px from the sm breakpoint. */
+  header { text-align: center; margin-bottom: 2.5rem; }
+  .brand { display: flex; align-items: center; justify-content: center; gap: .625rem; margin-bottom: 1.25rem; }
+  .brand span { font-size: 17px; font-weight: 600; letter-spacing: -0.02em; }
+  h1 {
+    margin: 0;
+    font-size: 44px; line-height: 1.05; font-weight: 700; letter-spacing: -0.04em;
+    background: linear-gradient(180deg, #fff 0%, #b8b8be 100%);
+    -webkit-background-clip: text; background-clip: text;
+    -webkit-text-fill-color: transparent; color: transparent;
+  }
+  @media (min-width: 640px) { h1 { font-size: 56px; } }
+  .sub { color: var(--muted-foreground); font-size: 17px; line-height: 1.35; margin: 1rem auto 0; max-width: 30rem; }
+  .sub a { color: var(--accent); text-decoration: none; }
+  .sub a:hover { text-decoration: underline; }
+  .badge {
+    display: inline-block; font-size: .72rem; padding: .2rem .6rem; border-radius: 20px;
+    background: rgba(44, 221, 150, .08); border: 1px solid rgba(44, 221, 150, .3);
+    color: var(--success); margin-top: 1rem;
+  }
+
+  /* Card — the app's .glass-card. */
+  .card {
+    background: hsla(0, 0%, 100%, 0.04);
+    -webkit-backdrop-filter: blur(40px) saturate(180%);
+    backdrop-filter: blur(40px) saturate(180%);
+    border: 1px solid hsla(0, 0%, 100%, 0.08);
+    box-shadow: 0 30px 80px -20px rgba(0, 0, 0, 0.5);
+    border-radius: 20px; padding: 1.5rem;
+  }
+  @media (min-width: 640px) { .card { padding: 2rem; } }
+
+  /* File / Text pills. */
+  .pills { display: flex; gap: 2px; border-radius: 12px; background: hsla(0,0%,100%,0.04); padding: 4px; margin-bottom: 1.25rem; }
+  .pills button {
+    flex: 1; cursor: pointer; border: 0; background: none; border-radius: 8px;
+    padding: .5rem .75rem; text-align: center; font: inherit; font-size: 13px; font-weight: 500;
+    color: var(--muted-foreground); transition: all var(--motion);
+  }
+  .pills button[aria-selected="true"] {
+    background: hsla(0,0%,100%,0.10); color: var(--foreground);
+    box-shadow: 0 1px 2px rgba(0,0,0,.15);
+  }
+  .pills button:hover { color: var(--foreground); }
+
+  /* Drop zone — mirrors the app's FileSelector. */
+  .drop {
+    position: relative; display: flex; width: 100%; cursor: pointer;
+    flex-direction: column; align-items: center; justify-content: center;
+    border-radius: 12px; border: 1px dashed hsla(0,0%,100%,0.15);
+    background: hsla(0,0%,100%,0.02);
+    padding: 2.5rem 1.5rem; text-align: center; transition: all var(--motion);
+  }
+  .drop:hover { border-color: rgba(245,158,11,.5); background: rgba(245,158,11,.03); }
+  .drop.dragging { border-color: rgba(245,158,11,.6); background: rgba(245,158,11,.05); }
+  .drop:focus-visible { outline: 2px solid rgba(245,158,11,.6); outline-offset: 2px; }
+  .drop .tile {
+    margin-bottom: .75rem; display: grid; place-items: center;
+    height: 3rem; width: 3rem; border-radius: 12px;
+    background: hsla(0,0%,100%,0.05); color: var(--accent);
+  }
+  .drop h3 { margin: 0; font-size: 15px; font-weight: 500; color: var(--foreground); }
+  .drop p {
+    margin: .25rem 0 0; font-size: 13px; color: var(--muted-foreground);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%;
+  }
+  .drop p.picked { color: var(--accent); font-weight: 500; }
+  .clear { text-align: right; margin-top: .5rem; }
+  /* File and Text panes are the same height, so switching between them
+     never moves the rest of the form; the drop zone's Clear link sits inside
+     its bottom-right corner for the same reason. */
+  #pane-file .drop { height: var(--pane-h); padding-top: 1.5rem; padding-bottom: 1.5rem; }
+  #pane-text { display: flex; flex-direction: column; height: var(--pane-h); }
+  .dropwrap { position: relative; }
+  .dropwrap .clear { position: absolute; right: .75rem; bottom: .55rem; margin: 0; }
+  #pane-text textarea { flex: 1; min-height: 0; resize: none; }
+  /* The key-file zone is one slim row, so it adds little height to the
+     form. The Clear link sits at its right end. */
+  .kfrow { display: flex; gap: .5rem; }
+  .kfrow .dropwrap { flex: 1; min-width: 0; }
+  .drop.drop-row { flex-direction: row; justify-content: flex-start; gap: .7rem; height: 100%; min-height: 3.25rem; padding: .55rem 3.75rem .55rem .75rem; text-align: left; }
+  .drop.drop-row .tile { flex: none; margin: 0; width: 2rem; height: 2rem; border-radius: 8px; }
+  .drop.drop-row .txt { flex: 1; min-width: 0; }
+  .drop.drop-row h3 { font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .drop.drop-row p { margin-top: .05rem; font-size: 12px; }
+  .kfrow .dropwrap .clear { top: 50%; bottom: auto; transform: translateY(-50%); }
+  .clear button { background: none; border: 0; color: var(--destructive); font: inherit; font-size: 12px; cursor: pointer; padding: 0; }
+  .hidden-input { display: none; }
+
+  /* Fields. */
+  .row { margin-bottom: 1.25rem; }
+  label { display: block; font-size: 13px; font-weight: 500; color: var(--muted-foreground); margin-bottom: .5rem; }
+  textarea, input[type=password] {
+    width: 100%; padding: .7rem .75rem; border-radius: 12px; font: inherit;
+    background: hsla(0,0%,100%,0.04); border: 1px solid hsla(0,0%,100%,0.10);
+    color: var(--foreground);
+  }
+  textarea { min-height: 116px; resize: vertical; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; }
+  input[type=password] { height: 2.75rem; font-size: 15px; }
+  textarea:focus, input:focus { outline: none; border-color: rgba(245,158,11,.5); }
+
+  /* Action button. */
+  .go {
+    margin-top: .5rem; width: 100%; border: 0; border-radius: 12px; cursor: pointer;
+    background: linear-gradient(to bottom right, #fbbf24, #f97316 50%, #ef4444);
+    color: #000; font: inherit; font-size: 15px; font-weight: 600; padding: .875rem;
+    transition: filter var(--motion), opacity var(--motion);
+    display: inline-flex; align-items: center; justify-content: center; gap: .5rem;
+  }
+  .go:hover:not(:disabled) { filter: brightness(1.06); }
+  .go:disabled { opacity: .4; cursor: not-allowed; transform: none; }
+  /* A moment of confirmation after a file is decrypted, as in the app. */
+  .go.done, .go.done:disabled { background: rgba(44,221,150,.12); color: var(--success); box-shadow: inset 0 0 0 1px rgba(44,221,150,.45); opacity: 1; cursor: default; }
+  #go-icon { display: inline-flex; }
+  .spin { animation: spin 1s linear infinite; } @keyframes spin { to { transform: rotate(360deg); } }
+
+  /* Result. */
+  .out {
+    margin-top: 1.25rem; padding: .875rem; border-radius: 12px; display: none;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px;
+    white-space: pre-wrap; word-break: break-word;
+  }
+  .out.ok  { display: block; background: rgba(44,221,150,.06); border: 1px solid rgba(44,221,150,.35); color: var(--success); }
+  .out.err { display: block; background: rgba(220,40,40,.07); border: 1px solid rgba(220,40,40,.4); color: #fca5a5; }
+  /* Instant on purpose, unlike everything else: a fading blur would show the
+     decrypted text for a moment before it is hidden. */
+  .out.blur { filter: blur(4px); cursor: pointer; }
+  .hint { font-size: 12px; color: #838391; margin-top: .625rem; }
+  /* Read by screen readers, not shown. */
+  .hint.sr { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .note { font-size: 13px; color: var(--muted-foreground); text-align: center; margin-top: 2rem; line-height: 1.7; }
+  .note code { color: var(--foreground); font-size: 12px; }
+  .note a { color: var(--accent); text-decoration: none; }
+  .note a:hover { text-decoration: underline; }
+  /* Printing or "Save as PDF" writes the screen to a file: blank anything that can hold a secret. */
+  @media print { #t, #out, #p { visibility: hidden !important; } }
+  /* Whatever appears (a pane, the result, a message) eases in over --motion;
+     the animation replays each time an element goes from hidden to shown. */
+  @keyframes ib-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+  #pane-file, #pane-text, .out.ok, .out.err, .clear { animation: ib-in var(--motion) ease-out; }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="brand">
+      <svg viewBox="0 0 512 512" width="28" height="28" aria-label="HideIt Logo" role="img" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <linearGradient id="ibHdrGrad" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" stop-color="#fbbf24" />
+            <stop offset="20%" stop-color="#f59e0b" />
+            <stop offset="100%" stop-color="#ef4444" />
+          </linearGradient>
+          <mask id="ibHdrKey">
+            <rect width="512" height="512" fill="white" />
+            <circle cx="256" cy="205" r="51" fill="black" />
+            <path d="M 230 205 L 282 205 L 297 369 L 215 369 Z" fill="black" />
+          </mask>
+        </defs>
+        <rect width="512" height="512" rx="48" fill="url(#ibHdrGrad)" mask="url(#ibHdrKey)" />
+      </svg>
+      <span>HideIt</span>
+    </div>
+    <h1>HideIt Recovery</h1>
+    <p class="sub">Standalone offline decryption.<br>No network. No installation. No dependencies.<br>
+      Opens files from supported HideIt versions, including Argon2id formats.<br>
+      Keep a copy of this file with your encrypted data.</p>
+    <span class="badge" id="netbadge">checking&#8230;</span>
+  </header>
+
+  <section class="card">
+    <div class="pills" role="tablist">
+      <button role="tab" id="tab-file" aria-selected="true">Decrypt a File</button>
+      <button role="tab" id="tab-text" aria-selected="false">Decrypt Text</button>
+    </div>
+
+    <div class="row" id="pane-file">
+      <div class="dropwrap">
+        <div class="drop" id="drop-main" role="button" tabindex="0">
+          <div class="tile">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/>
+              <path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/>
+            </svg>
+          </div>
+          <h3>Drop your encrypted file here</h3>
+          <p id="main-desc">or click to browse &#183; .ibitz</p>
+        </div>
+        <div class="clear" id="main-clear" style="display:none"><button type="button">Clear</button></div>
+      </div>
+      <input class="hidden-input" type="file" id="f">
+    </div>
+
+    <div class="row" id="pane-text" style="display:none">
+      <label for="t">Encrypted text</label>
+      <textarea id="t" placeholder="Paste encrypted text here&#8230;" spellcheck="false" autocomplete="off" autocapitalize="off" autocorrect="off"></textarea>
+    </div>
+
+    <div class="row">
+      <label for="p">Password</label>
+      <input type="password" id="p" autocomplete="off" spellcheck="false" placeholder="Enter decryption password">
+    </div>
+
+    <div class="row">
+      <label>Key file <span style="color:#838391">(only if one was used)</span></label>
+      <div class="kfrow">
+        <div class="dropwrap">
+          <div class="drop drop-row" id="drop-key" role="button" tabindex="0">
+            <div class="tile">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z"/><circle cx="16.5" cy="7.5" r=".5" fill="currentColor"/>
+            </svg>
+            </div>
+            <div class="txt"><h3 id="key-title">Drop your key file here</h3><p id="key-desc">or click to browse</p></div>
+          </div>
+          <div class="clear" id="key-clear" style="display:none"><button type="button">Clear</button></div>
+        </div>
+      </div>
+      <input class="hidden-input" type="file" id="k">
+    </div>
+
+    <button class="go" id="go">
+      <span id="go-icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/>
+      </svg></span>
+      <span id="go-label">Decrypt</span>
+    </button>
+
+    <div class="out" id="out"></div>
+    <div class="hint" id="hint" role="status" aria-live="polite"></div>
+  </section>
+
+  <p class="note">
+    Decryption runs entirely in this page using your browser's built-in Web Crypto.<br>
+    Nothing is uploaded, logged, or stored. Works with the network disconnected.<br>
+    Keep this file with your encrypted data. Decryption runs locally in your browser.<br>
+    <span id="recovery-version">HideIt Recovery v3.1.9</span>
+  </p>
+</div>
+<script id="ittybitz-argon2">
+/* ── Argon2id (RFC 9106) — key derivation for the IBTZ v2 format ─────────
+   Web Crypto has no Argon2, so it is implemented here. The heavy part —
+   filling the memory matrix — is WebAssembly assembled from the readable
+   source scripts/build/argon2.wat by scripts/wat.mjs, embedded below as
+   base64; `npm run build` reproduces these exact bytes from that source and
+   CI checks it. The rest (BLAKE2b, H0, H', the final tag) is the plain
+   JavaScript in this block. DOM-free, so the regression suite can run it.
+
+   ittybitzArgon2id(P, S, { m, t, p, T, secret, ad }) -> Promise<Uint8Array>
+     P password bytes, S salt (>= 8 bytes), m memory in KiB, t passes,
+     p lanes, T tag length in bytes, secret = Argon2 "K", ad = Argon2 "X".
+   Output is the standard Argon2id (version 0x13) tag: any conforming
+   implementation, e.g. the reference `argon2` CLI or Node's
+   crypto.argon2Sync, produces the same bytes from the same inputs.
+   ───────────────────────────────────────────────────────────────────────── */
+var ITTYBITZ_ARGON2_WASM = "AGFzbQEAAAABQwhgAn5+AX5gBH9/f38AYBB/f39/f39/f39/f39/f39/AGABfwBgAABgB39/f39/f38Bf2AHf39/f39/fwBgA39/fwADCgkAAQIDAQQFBgcFAwEAAQcRAgZtZW1vcnkCAARmaWxsAAgKmAoJHgAgACABfCAAQv////8PgyABQv////8Pg35CAYZ8C4QBAQR+IAApAwAhBCABKQMAIQUgAikDACEGIAMpAwAhByAEIAUQACEEIAcgBIVCIIohByAGIAcQACEGIAUgBoVCGIohBSAEIAUQACEEIAcgBIVCEIohByAGIAcQACEGIAUgBoVCP4ohBSAAIAQ3AwAgASAFNwMAIAIgBjcDACADIAc3AwALUgAgACAEIAggDBABIAEgBSAJIA0QASACIAYgCiAOEAEgAyAHIAsgDxABIAAgBSAKIA8QASABIAYgCyAMEAEgAiAHIAggDRABIAMgBCAJIA4QAQvzAQECfwNAIAAgAUGAAWxqIQIgAiACQQhqIAJBEGogAkEYaiACQSBqIAJBKGogAkEwaiACQThqIAJBwABqIAJByABqIAJB0ABqIAJB2ABqIAJB4ABqIAJB6ABqIAJB8ABqIAJB+ABqEAIgAUEBaiEBIAFBCEkNAAtBACEBA0AgACABQRBsaiECIAIgAkEIaiACQYABaiACQYgBaiACQYACaiACQYgCaiACQYADaiACQYgDaiACQYAEaiACQYgEaiACQYAFaiACQYgFaiACQYAGaiACQYgGaiACQYAHaiACQYgHahACIAFBAWohASABQQhJDQALC40BAgF/An4DQCABIARqKQMAIAAgBGopAwCFIQVBgBggBGogBTcDACAFIQYgAwRAIAYgAiAEaikDAIUhBgtBgCAgBGogBjcDACAEQQhqIQQgBEGACEkNAAtBgBgQA0EAIQQDQCACIARqQYAgIARqKQMAQYAYIARqKQMAhTcDACAEQQhqIQQgBEGACEkNAAsLKQBBsAhBsAgpAwBCAXw3AwBBAEGACEGAEEEAEARBAEGAEEGAEEEAEAQLnAEDAX8BfgF/IABFBEAgAUUEQCACQQFrIQcFIAQEQCABIAVsIAJqQQFrIQcFIAEgBWwgAkVrIQcLCwUgBARAIAYgBWsgAmpBAWshBwUgBiAFayACRWshBwsLIAOtIQggCCAIfkIgiCEIIAetQgF9IAetIAh+QiCIfSEIIAAEQCABQQNHBEAgAUEBaiAFbCEJCwsgCa0gCHwgBq2Cpwv1AgMFfwF+A38gAEUgAUECSXEhByAHBEADQEGACCAPakIANwMAIA9BCGohDyAPQYAISQ0AC0GACCAArTcDAEGICCACrTcDAEGQCCABrTcDAEGYCCADIARsrTcDAEGgCCAGrTcDAEGoCEICNwMACyAARSABRXEEQEECIQggBwRAEAULCyACIARsIAEgBWxqIAhqIQogCiAEcEUEQCAKIARqQQFrIQsFIApBAWshCwsgCCEJAkADQCAJIAVPDQEgCiAEcEEBRgRAIApBAWshCwsgBwRAIAlB/wBxRQRAEAULQYAQIAlB/wBxQQN0aikDACEMBUGAwAAgC0EKdGopAwAhDAsgDEIgiCADrYKnIQ0gAEUgAUVxBEAgAiENCyAAIAEgCSAMpyANIAJGIAUgBBAGIQ5BgMAAIAtBCnRqQYDAACANIARsIA5qQQp0akGAwAAgCkEKdGogAEEARxAEIAlBAWohCSAKQQFqIQogC0EBaiELDAALCwtbAQR/IAFBAnYhBgJAA0AgAyACTw0BQQAhBANAQQAhBQNAIAMgBCAFIAAgASAGIAIQByAFQQFqIQUgBSAASQ0ACyAEQQFqIQQgBEEESQ0ACyADQQFqIQMMAAsLCw==";
+var ITTYBITZ_ARGON2_BASE = 8192; // byte offset of the memory matrix; must match argon2.wat
+
+// ---- BLAKE2b (RFC 7693), unkeyed, BigInt. It runs only a few dozen times
+// per derivation, around the WebAssembly core, so clarity beats speed here.
+var ITTYBITZ_B2B_MASK = 0xffffffffffffffffn;
+var ITTYBITZ_B2B_IV = [
+  0x6a09e667f3bcc908n, 0xbb67ae8584caa73bn, 0x3c6ef372fe94f82bn, 0xa54ff53a5f1d36f1n,
+  0x510e527fade682d1n, 0x9b05688c2b3e6c1fn, 0x1f83d9abfb41bd6bn, 0x5be0cd19137e2179n
+];
+var ITTYBITZ_B2B_SIGMA = [
+  [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+  [14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3],
+  [11, 8, 12, 0, 5, 2, 15, 13, 10, 14, 3, 6, 7, 1, 9, 4],
+  [7, 9, 3, 1, 13, 12, 11, 14, 2, 6, 5, 10, 4, 0, 15, 8],
+  [9, 0, 5, 7, 2, 4, 10, 15, 14, 1, 11, 12, 6, 8, 3, 13],
+  [2, 12, 6, 10, 0, 11, 8, 3, 4, 13, 7, 5, 15, 14, 1, 9],
+  [12, 5, 1, 15, 14, 13, 4, 10, 0, 7, 6, 3, 9, 2, 8, 11],
+  [13, 11, 7, 14, 12, 1, 3, 9, 5, 0, 15, 4, 8, 6, 2, 10],
+  [6, 15, 14, 9, 11, 3, 0, 8, 12, 2, 13, 7, 1, 4, 10, 5],
+  [10, 2, 8, 4, 7, 6, 1, 5, 15, 11, 9, 14, 3, 12, 13, 0]
+];
+
+function ittybitzB2bRotr(x, n) {
+  return ((x >> n) | (x << (64n - n))) & ITTYBITZ_B2B_MASK;
+}
+
+function ittybitzB2bG(v, a, b, c, d, x, y) {
+  var M = ITTYBITZ_B2B_MASK;
+  v[a] = (v[a] + v[b] + x) & M; v[d] = ittybitzB2bRotr(v[d] ^ v[a], 32n);
+  v[c] = (v[c] + v[d]) & M;     v[b] = ittybitzB2bRotr(v[b] ^ v[c], 24n);
+  v[a] = (v[a] + v[b] + y) & M; v[d] = ittybitzB2bRotr(v[d] ^ v[a], 16n);
+  v[c] = (v[c] + v[d]) & M;     v[b] = ittybitzB2bRotr(v[b] ^ v[c], 63n);
+}
+
+// One compression: h (8 words) absorbs a 128-byte block; t = bytes so far.
+function ittybitzB2bCompress(h, block, t, last) {
+  var m = new Array(16), v = h.concat(ITTYBITZ_B2B_IV), i, r, s;
+  for (i = 0; i < 16; i++) {
+    var w = 0n;
+    for (var k = 7; k >= 0; k--) w = (w << 8n) | BigInt(block[i * 8 + k]);
+    m[i] = w;
+  }
+  v[12] ^= t & ITTYBITZ_B2B_MASK;
+  v[13] ^= t >> 64n;
+  if (last) v[14] ^= ITTYBITZ_B2B_MASK;
+  for (r = 0; r < 12; r++) {
+    s = ITTYBITZ_B2B_SIGMA[r % 10];
+    ittybitzB2bG(v, 0, 4, 8, 12, m[s[0]], m[s[1]]);
+    ittybitzB2bG(v, 1, 5, 9, 13, m[s[2]], m[s[3]]);
+    ittybitzB2bG(v, 2, 6, 10, 14, m[s[4]], m[s[5]]);
+    ittybitzB2bG(v, 3, 7, 11, 15, m[s[6]], m[s[7]]);
+    ittybitzB2bG(v, 0, 5, 10, 15, m[s[8]], m[s[9]]);
+    ittybitzB2bG(v, 1, 6, 11, 12, m[s[10]], m[s[11]]);
+    ittybitzB2bG(v, 2, 7, 8, 13, m[s[12]], m[s[13]]);
+    ittybitzB2bG(v, 3, 4, 9, 14, m[s[14]], m[s[15]]);
+  }
+  for (i = 0; i < 8; i++) h[i] ^= v[i] ^ v[i + 8];
+}
+
+// BLAKE2b with an output of outLen bytes (1..64).
+function ittybitzBlake2b(outLen, data) {
+  var h = ITTYBITZ_B2B_IV.slice(), n = data.length, off = 0, i;
+  h[0] ^= 0x01010000n ^ BigInt(outLen);
+  while (n - off > 128) {
+    ittybitzB2bCompress(h, data.subarray(off, off + 128), BigInt(off + 128), false);
+    off += 128;
+  }
+  var last = new Uint8Array(128);
+  last.set(data.subarray(off));
+  ittybitzB2bCompress(h, last, BigInt(n), true);
+  var out = new Uint8Array(outLen);
+  for (i = 0; i < outLen; i++) out[i] = Number((h[i >> 3] >> BigInt(8 * (i & 7))) & 0xffn);
+  return out;
+}
+
+function ittybitzLE32(n) {
+  return new Uint8Array([n & 255, (n >>> 8) & 255, (n >>> 16) & 255, (n >>> 24) & 255]);
+}
+
+function ittybitzConcat(parts) {
+  var len = 0, i, off = 0;
+  for (i = 0; i < parts.length; i++) len += parts[i].length;
+  var out = new Uint8Array(len);
+  for (i = 0; i < parts.length; i++) { out.set(parts[i], off); off += parts[i].length; }
+  return out;
+}
+
+// H' (RFC 9106 section 3.3): the variable-length hash built on BLAKE2b.
+function ittybitzHPrime(T, x) {
+  var input = ittybitzConcat([ittybitzLE32(T), x]);
+  if (T <= 64) return ittybitzBlake2b(T, input);
+  var r = Math.ceil(T / 32) - 2, out = new Uint8Array(T);
+  var v = ittybitzBlake2b(64, input);
+  out.set(v.subarray(0, 32), 0);
+  for (var i = 1; i < r; i++) {
+    v = ittybitzBlake2b(64, v);
+    out.set(v.subarray(0, 32), i * 32);
+  }
+  out.set(ittybitzBlake2b(T - 32 * r, v), 32 * r);
+  return out;
+}
+
+var ittybitzArgon2Module = null; // compiled once, instantiated per derivation
+
+async function ittybitzArgon2id(P, S, opts) {
+  var m = opts.m, t = opts.t, p = opts.p, T = opts.T || 32;
+  var K = opts.secret || new Uint8Array(0), X = opts.ad || new Uint8Array(0);
+  var whole = function (n) { return typeof n === 'number' && n === Math.floor(n); };
+  if (!(whole(m) && whole(t) && whole(p) && whole(T) && p >= 1 && p <= 255 && t >= 1 &&
+        m >= 8 * p && m <= 4194304 && T >= 4 && S.length >= 8)) {
+    throw new Error('Invalid Argon2id parameters.');
+  }
+  var mPrime = 4 * p * Math.floor(m / (4 * p)), laneLen = mPrime / p, lane, j, k;
+  var h0 = ittybitzBlake2b(64, ittybitzConcat([
+    ittybitzLE32(p), ittybitzLE32(T), ittybitzLE32(m), ittybitzLE32(t),
+    ittybitzLE32(0x13), ittybitzLE32(2), // version 0x13, type 2 = Argon2id
+    ittybitzLE32(P.length), P, ittybitzLE32(S.length), S,
+    ittybitzLE32(K.length), K, ittybitzLE32(X.length), X
+  ]));
+
+  if (!ittybitzArgon2Module) {
+    var bin = atob(ITTYBITZ_ARGON2_WASM), code = new Uint8Array(bin.length);
+    for (k = 0; k < bin.length; k++) code[k] = bin.charCodeAt(k);
+    ittybitzArgon2Module = WebAssembly.compile(code);
+  }
+  var instance = await WebAssembly.instantiate(await ittybitzArgon2Module);
+  var memory = instance.exports.memory;
+  var need = Math.ceil((ITTYBITZ_ARGON2_BASE + mPrime * 1024) / 65536) - memory.buffer.byteLength / 65536;
+  if (need > 0) memory.grow(need);
+  var heap = new Uint8Array(memory.buffer);
+  try {
+    // The first two blocks of each lane: H'(H0 || LE32(column) || LE32(lane)).
+    for (lane = 0; lane < p; lane++) {
+      for (j = 0; j < 2; j++) {
+        var first = ittybitzHPrime(1024, ittybitzConcat([h0, ittybitzLE32(j), ittybitzLE32(lane)]));
+        heap.set(first, ITTYBITZ_ARGON2_BASE + (lane * laneLen + j) * 1024);
+        first.fill(0);
+      }
+    }
+    instance.exports.fill(p, laneLen, t);
+    // Final block: XOR of the last block of every lane; the tag is H'(it).
+    var c = heap.slice(ITTYBITZ_ARGON2_BASE + (laneLen - 1) * 1024, ITTYBITZ_ARGON2_BASE + laneLen * 1024);
+    for (lane = 1; lane < p; lane++) {
+      var at = ITTYBITZ_ARGON2_BASE + (lane * laneLen + laneLen - 1) * 1024;
+      for (k = 0; k < 1024; k++) c[k] ^= heap[at + k];
+    }
+    var tag = ittybitzHPrime(T, c);
+    c.fill(0);
+    return tag;
+  } finally {
+    heap.fill(0); // best-effort: the matrix is password-derived
+    h0.fill(0);
+  }
+}
+
+</script>
+<script id="ittybitz-decrypt-core">
+/* ── HideIt decryption core ──────────────────────────────────────────────
+   Kept free of DOM references so the project's regression suite can extract
+   this exact block and run the historical ciphertext fixtures through it.
+   If you change anything here, `npm run test:crypto` must still pass.
+
+   THE FORMATS, so your data stays recoverable even if this page never runs:
+
+   v2 (HideIt 3.1.0 and later)
+     "IBTZ" 0x02 || m (u32, little-endian) || t (u8) || p (u8)
+             || salt (16) || iv (12) || AES-256-GCM ciphertext and tag
+     key = Argon2id, version 0x13, 32-byte output, with
+           password = the password as UTF-8 bytes
+           salt     = the 16 salt bytes
+           secret   = SHA-256 of the key file, if one was used
+           memory = m KiB, iterations = t, parallelism = p
+     The first 39 bytes (everything before the ciphertext) are the AES-GCM
+     additional authenticated data.
+
+   v1 (2.0.0 – 3.0.17)  "IBTZ" 0x01 || salt (16) || iv (12) || ciphertext
+   v0 (1.0 – 1.4.0)     salt (16) || iv (12) || ciphertext
+     key = PBKDF2-HMAC-SHA256, 1,000,000 iterations, 32-byte output, over
+           the UTF-8 password bytes followed by the key file's bytes (if any)
+
+   Any standard Argon2id or PBKDF2 tool plus any AES-256-GCM implementation
+   can reproduce these steps.
+   ───────────────────────────────────────────────────────────────────────── */
+var ITTYBITZ_PBKDF2_ITERATIONS = 1000000;
+var ITTYBITZ_SALT_LENGTH = 16;
+var ITTYBITZ_IV_LENGTH = 12;
+var ITTYBITZ_MAGIC = [0x49, 0x42, 0x54, 0x5a]; // "IBTZ"
+var ITTYBITZ_MAX_VERSION = 2;
+var ITTYBITZ_V2_HEADER = 39;
+
+function ittybitzFormatVersion(bytes) {
+  if (bytes.length < 5) return 0;
+  for (var i = 0; i < 4; i++) if (bytes[i] !== ITTYBITZ_MAGIC[i]) return 0;
+  return bytes[4];
+}
+
+// v2: Argon2id (ittybitzArgon2id is defined in the ittybitz-argon2 block).
+async function ittybitzDeriveKeyV2(password, salt, keyFileBytes, prm) {
+  var pw = new TextEncoder().encode(password);
+  var secret = keyFileBytes && keyFileBytes.length
+    ? new Uint8Array(await crypto.subtle.digest('SHA-256', keyFileBytes))
+    : new Uint8Array(0);
+  var raw = await ittybitzArgon2id(pw, salt, { m: prm.m, t: prm.t, p: prm.p, T: 32, secret: secret });
+  try {
+    return await crypto.subtle.importKey('raw', raw, { name: 'AES-GCM' }, false, ['decrypt']);
+  } finally {
+    raw.fill(0); pw.fill(0); secret.fill(0);
+  }
+}
+
+// v0 / v1: PBKDF2-SHA256.
+async function ittybitzDeriveKey(password, salt, keyFileBytes) {
+  var pw = new TextEncoder().encode(password);
+  var material;
+  if (keyFileBytes && keyFileBytes.length) {
+    material = new Uint8Array(pw.length + keyFileBytes.length);
+    material.set(pw, 0);
+    material.set(keyFileBytes, pw.length);
+  } else {
+    material = pw;
+  }
+  var base = await crypto.subtle.importKey('raw', material, { name: 'PBKDF2' }, false, ['deriveKey']);
+  return crypto.subtle.deriveKey(
+    { name: 'PBKDF2', salt: salt, iterations: ITTYBITZ_PBKDF2_ITERATIONS, hash: 'SHA-256' },
+    base,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['decrypt']
+  );
+}
+
+/**
+ * Decrypt a HideIt container.
+ * @param {Uint8Array} bytes     raw container bytes (v0, v1 or v2)
+ * @param {string}     password
+ * @param {Uint8Array|null} keyFileBytes
+ * @returns {Promise<Uint8Array>} plaintext bytes
+ */
+async function ittybitzDecrypt(bytes, password, keyFileBytes) {
+  if (!bytes || !bytes.length) throw new Error('No data to decrypt.');
+
+  var version = ittybitzFormatVersion(bytes);
+  if (version > ITTYBITZ_MAX_VERSION) {
+    throw new Error(
+      'This file was encrypted with a newer version of HideIt than this recovery tool understands.'
+    );
+  }
+  if (version === 2) {
+    if (bytes.length <= ITTYBITZ_V2_HEADER) throw new Error('Invalid encrypted data format — file is too short.');
+    var m = (bytes[5] | (bytes[6] << 8) | (bytes[7] << 16) | (bytes[8] << 24)) >>> 0;
+    var t = bytes[9], p = bytes[10];
+    // Same bounds as the app: a damaged file cannot demand gigabytes of memory.
+    if (p < 1 || p > 16 || t < 1 || t > 64 || m < 8 * p || m > 1048576) {
+      throw new Error('This file asks for key-derivation settings HideIt does not accept. It may be damaged.');
+    }
+    var key2 = await ittybitzDeriveKeyV2(password, bytes.slice(11, 27), keyFileBytes, { m: m, t: t, p: p });
+    var plain2 = await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: bytes.slice(27, ITTYBITZ_V2_HEADER), additionalData: bytes.slice(0, ITTYBITZ_V2_HEADER) },
+      key2, bytes.slice(ITTYBITZ_V2_HEADER));
+    return new Uint8Array(plain2);
+  }
+  var offset = version >= 1 ? 5 : 0;
+
+  var headerEnd = offset + ITTYBITZ_SALT_LENGTH + ITTYBITZ_IV_LENGTH;
+  if (bytes.length <= headerEnd) throw new Error('Invalid encrypted data format — file is too short.');
+
+  var salt = bytes.slice(offset, offset + ITTYBITZ_SALT_LENGTH);
+  var iv = bytes.slice(offset + ITTYBITZ_SALT_LENGTH, headerEnd);
+  var ciphertext = bytes.slice(headerEnd);
+
+  var key = await ittybitzDeriveKey(password, salt, keyFileBytes);
+  var plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: iv }, key, ciphertext);
+  return new Uint8Array(plain);
+}
+</script>
+<script>
+(function () {
+  // ---- Anti-framing guard ----
+  // The recovery tool is meant to be opened directly, never embedded. A <meta>
+  // CSP cannot set frame-ancestors, so enforce it here: if we are inside a
+  // frame (cross-origin access to window.top throws, treated as framed), refuse
+  // to initialize so a hostile wrapper can never harvest a password or key file.
+  var framed;
+  try { framed = window.top !== window.self; } catch (e) { framed = true; }
+  if (framed) {
+    try {
+      document.body.innerHTML =
+        '<div style="max-width:30rem;margin:14vh auto 0;padding:0 1.5rem;text-align:center;' +
+        'color:#f4f4f5;font:16px/1.6 system-ui,-apple-system,sans-serif">' +
+        '<h1 style="font-size:1.4rem;font-weight:600;margin:0 0 .75rem">HideIt Recovery won\u2019t run inside a frame</h1>' +
+        '<p style="color:#a1a1aa;margin:0">For your security it refuses to run embedded in another page. ' +
+        'Open this file directly in your browser instead.</p></div>';
+    } catch (e) { /* ignore */ }
+    return;
+  }
+
+  var $ = function (id) { return document.getElementById(id); };
+  var mode = 'file';
+  var mainFile = null;
+  var keyFile = null;
+
+  $('netbadge').textContent = navigator.onLine ? 'online \u2014 but nothing is sent' : 'offline \u2014 working normally';
+
+  // Web Crypto is only exposed in a "secure context". Opening this file
+  // directly from disk (file://) qualifies in current Chrome, Firefox, Edge
+  // and Safari, but the spec leaves room for variation and some older or
+  // restricted browsers do not. If that happens, say so plainly and give a
+  // way out - failing with "cannot read property 'importKey' of undefined"
+  // at the moment someone is trying to recover their data would be cruel.
+  if (!(window.crypto && window.crypto.subtle)) {
+    document.querySelector('.card').innerHTML =
+      '<div class="out err" style="display:block">' +
+      '<strong>This browser will not allow decryption from a local file.</strong>\n\n' +
+      'Your data is fine \u2014 this is a browser restriction, not a problem with your file.\n' +
+      'Web Crypto is unavailable here because the page is not in a "secure context".\n\n' +
+      'Either:\n' +
+      '  1. Open this same file in Chrome, Firefox, Edge or Safari, or\n' +
+      '  2. Serve the folder locally and open it over http://localhost \u2014 from a\n' +
+      '     terminal in the folder containing this file, run:\n\n' +
+      '       python3 -m http.server 8000\n\n' +
+      '     then visit http://localhost:8000/ittybitz-recovery.html\n\n' +
+      'You can also decrypt with any compatible AES-256-GCM implementation\n' +
+      'plus Argon2id or PBKDF2.' +
+      '</div>';
+    return;
+  }
+
+  function setMode(m) {
+    mode = m;
+    $('tab-file').setAttribute('aria-selected', String(m === 'file'));
+    $('tab-text').setAttribute('aria-selected', String(m === 'text'));
+    $('pane-file').style.display = m === 'file' ? '' : 'none';
+    $('pane-text').style.display = m === 'text' ? '' : 'none';
+    // The key file is a shared input that applies to whichever mode you
+    // decrypt in. Clear it on a tab switch so a key file chosen for one
+    // secret is never silently applied to the next.
+    if (clearKeyZone) clearKeyZone();
+    reset();
+  }
+  $('tab-file').onclick = function () { setMode('file'); };
+  $('tab-text').onclick = function () { setMode('text'); };
+
+  // Mirrors the main app's filename validation: rejects path traversal, null
+  // bytes, C0 control characters and Unicode bidi overrides (U+202A-U+202E,
+  // U+2066-U+2069), which can disguise a file's real extension when the
+  // decrypted result is downloaded.
+  var BAD_NAME = /[\u0000-\u001f\u202a-\u202e\u2066-\u2069]/;
+  function validName(name) {
+    if (name.indexOf('..') >= 0 || name.indexOf('/') >= 0 || name.indexOf('\\') >= 0) return false;
+    if (name.length > 255) return false;
+    return !BAD_NAME.test(name);
+  }
+
+  function wireDrop(zoneId, inputId, descId, clearId, onPick) {
+    var zone = $(zoneId), input = $(inputId), desc = $(descId), clear = $(clearId);
+    var defaultText = desc.textContent;
+    var title = zoneId === 'drop-key' ? $('key-title') : null, defaultTitle = title && title.textContent;
+
+    function pick(file) {
+      if (!file) return;
+      if (!validName(file.name)) {
+        show('err', 'That filename contains characters that are not allowed.');
+        return;
+      }
+      // An empty key file adds nothing to the key: the result is the same as
+      // using no key file at all, while looking protected by one.
+      if (zoneId === 'drop-key' && file.size === 0) {
+        show('err', 'That key file is empty (0 bytes), so it would add nothing to the key. Choose the right file.');
+        return;
+      }
+      onPick(file);
+      desc.textContent = file.name;
+      desc.className = 'picked';
+      clear.style.display = '';
+      // A key file shows its fingerprint (first 8 hex of its SHA-256), the
+      // same one HideIt shows and prints on an emergency card, so the right
+      // file can be recognised without its name. The bytes read for it are
+      // wiped once hashed. The name takes the zone's first line and the
+      // fingerprint the second, so a narrow screen never cuts it off.
+      if (title) {
+        title.textContent = file.name; desc.textContent = 'fingerprint \u2026';
+        readBytes(file).then(function (b) {
+          return crypto.subtle.digest('SHA-256', b).then(function (d) {
+            b.fill(0);
+            var h = new Uint8Array(d), fp = '';
+            for (var i = 0; i < 4; i++) fp += (h[i] < 16 ? '0' : '') + h[i].toString(16);
+            if (title.textContent === file.name) desc.textContent = 'fingerprint [' + fp + ']';
+          }, function () { b.fill(0); throw new Error('hash'); });
+        }).catch(function () { if (title.textContent === file.name) desc.textContent = 'key file selected'; });
+      }
+    }
+
+    zone.addEventListener('click', function () { input.click(); });
+    zone.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); input.click(); }
+    });
+    input.addEventListener('change', function () { pick(input.files && input.files[0]); });
+
+    ['dragenter', 'dragover'].forEach(function (ev) {
+      zone.addEventListener(ev, function (e) {
+        e.preventDefault(); e.stopPropagation(); zone.classList.add('dragging');
+      });
+    });
+    ['dragleave', 'drop'].forEach(function (ev) {
+      zone.addEventListener(ev, function (e) {
+        e.preventDefault(); e.stopPropagation(); zone.classList.remove('dragging');
+      });
+    });
+    zone.addEventListener('drop', function (e) {
+      if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) {
+        pick(e.dataTransfer.files[0]);
+      }
+    });
+
+    function resetZone() {
+      onPick(null); input.value = '';
+      desc.textContent = defaultText; desc.className = '';
+      if (title) title.textContent = defaultTitle;
+      clear.style.display = 'none';
+    }
+    clear.querySelector('button').addEventListener('click', function (e) {
+      e.stopPropagation();
+      resetZone();
+    });
+    return resetZone;
+  }
+
+  // A finished result sits under the Decrypt button, where it would read as
+  // the result of whatever is entered next: it goes as soon as new input
+  // starts (a file chosen, encrypted text or a password typed), as in the app.
+  var jobDone = false;
+  function startNextJob() { if (jobDone) { jobDone = false; reset(); } }
+  $('t').addEventListener('input', function () { if (this.value) startNextJob(); });
+  $('p').addEventListener('input', function () { if (this.value) startNextJob(); });
+
+  var clearMainZone = wireDrop('drop-main', 'f', 'main-desc', 'main-clear', function (f) { mainFile = f; if (f) startNextJob(); });
+  var clearKeyZone = wireDrop('drop-key', 'k', 'key-desc', 'key-clear', function (f) { keyFile = f; });
+
+  // Swallow drops on the rest of the window so a near-miss does not make the
+  // browser navigate away from the page and lose what the user has typed.
+  ['dragover', 'drop'].forEach(function (ev) {
+    window.addEventListener(ev, function (e) { e.preventDefault(); }, false);
+  });
+
+  function readBytes(file) {
+    return new Promise(function (resolve, reject) {
+      if (!file) return resolve(null);
+      var r = new FileReader();
+      r.onload = function () { resolve(new Uint8Array(r.result)); };
+      r.onerror = function () { reject(new Error('Could not read ' + file.name)); };
+      r.readAsArrayBuffer(file);
+    });
+  }
+
+  function b64ToBytes(s) {
+    var bin = atob(String(s).replace(/\s+/g, ''));
+    var out = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+
+  function show(cls, text) { var o = $('out'); o.className = 'out ' + cls; o.textContent = text; }
+  function reset() {
+    var o = $('out');
+    o.className = 'out'; o.textContent = ''; o.title = ''; o.onclick = null;
+    $('hint').textContent = ''; $('hint').classList.remove('sr');
+    endDone();
+  }
+
+  // A decrypted file is a download, which the browser already shows, so the
+  // tool confirms it quietly: the button turns green with a check for a
+  // moment, and screen readers hear the full message.
+  var ICON_CHECK = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>';
+  var doneTimer = 0;
+  function flashDone() {
+    clearTimeout(doneTimer);
+    $('go').classList.add('done');
+    $('go-icon').innerHTML = ICON_CHECK; $('go-label').textContent = 'Decrypted';
+    doneTimer = setTimeout(endDone, 1600);
+  }
+  function endDone() {
+    clearTimeout(doneTimer);
+    if (!$('go').classList.contains('done')) return;
+    $('go').classList.remove('done');
+    $('go-icon').innerHTML = ICON_UNLOCK; $('go-label').textContent = 'Decrypt';
+  }
+
+  // While a key is being derived the lock icon becomes a spinner, as in the
+  // app. It is a CSS rotation, which the browser keeps turning even while the
+  // key derivation keeps the page busy.
+  var ICON_SPIN = '<svg class="spin" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>';
+  var ICON_UNLOCK = $('go-icon').innerHTML;
+
+  $('go').onclick = async function () {
+    var btn = this;
+    btn.disabled = true;
+    $('go-icon').innerHTML = ICON_SPIN;
+    reset();
+    jobDone = false;
+    var ok = false, fileDone = false;
+
+    try {
+      var input = null, outName = 'decrypted';
+      if (mode === 'file') {
+        if (!mainFile) throw new Error('Drop an encrypted file above, or click to browse.');
+        input = await readBytes(mainFile);
+        // Match the main app: strip .ibitz, otherwise prefix so the download
+        // can never silently carry the encrypted file's own name.
+        outName = /\.ibitz$/i.test(mainFile.name)
+          ? mainFile.name.replace(/\.ibitz$/i, '')
+          : 'decrypted-' + mainFile.name;
+        if (!outName) outName = 'decrypted';
+      } else {
+        var txt = $('t').value.trim();
+        if (!txt) throw new Error('Paste the encrypted text first.');
+        try { input = b64ToBytes(txt); }
+        catch (e) { throw new Error('That does not look like valid Base64 text.'); }
+      }
+
+      var pw = $('p').value;
+      if (!pw) throw new Error('Enter the password.');
+
+      var kfBytes = await readBytes(keyFile);
+      show('ok', mode === 'text' ? 'Unlocking your secret\u2026' : 'Unlocking your file\u2026');
+      // Let the message paint before the key derivation keeps the page busy.
+      await new Promise(function (r) { setTimeout(r, 30); });
+
+      var plain;
+      try {
+        plain = await ittybitzDecrypt(input, pw, kfBytes);
+      } catch (e) {
+        // Web Crypto signals a failed AES-GCM authentication (wrong password
+        // or key file, or corrupted data) as a DOMException. Our own format
+        // checks throw plain Errors with messages worth showing verbatim.
+        // Classifying by type means a filename or message text can never
+        // accidentally trigger the wrong explanation.
+        if (e instanceof DOMException) {
+          throw new Error('Decryption failed. The password or key file is wrong, or the data is corrupted.');
+        }
+        throw e;
+      }
+
+      var asText = null, binaryAsText = false;
+      if (mode === 'text') {
+        // Not UTF-8 means a file's ciphertext was pasted as text: hand the
+        // bytes over as a download rather than showing replacement marks.
+        try { asText = new TextDecoder('utf-8', { fatal: true }).decode(plain); } catch (eNotText) { asText = null; }
+        if (asText === null) { binaryAsText = true; outName = 'decrypted.bin'; }
+      }
+      if (asText !== null) {
+        show('ok', asText);
+        $('out').classList.add('blur');
+        $('out').title = 'Click to reveal';
+        $('out').onclick = function () { this.classList.toggle('blur'); };
+        $('hint').textContent = 'Decrypted successfully. Click the result to reveal or hide it.';
+      } else {
+        var blob = new Blob([plain], { type: 'application/octet-stream' });
+        var url = URL.createObjectURL(blob);
+        var a = document.createElement('a');
+        a.href = url; a.download = outName;
+        document.body.appendChild(a); a.click(); document.body.removeChild(a);
+        // Revoke on a delay: Safari can cancel a download whose object URL is
+        // revoked before the download has actually started.
+        setTimeout(function () { URL.revokeObjectURL(url); }, 10000);
+        if (binaryAsText) {
+          show('ok', 'Decrypted successfully, but the result is not text \u2014 it looks like an encrypted file. Downloaded as "decrypted.bin"; rename it to what it was.');
+        } else {
+          $('out').className = 'out'; $('out').textContent = ''; // the "Unlocking…" line goes
+          $('hint').classList.add('sr');
+          $('hint').textContent = 'Decrypted successfully \u2014 downloaded as "' + outName + '".';
+          fileDone = true;
+        }
+      }
+      // Best-effort erase now that the plaintext has been handed off (the
+      // Blob and TextDecoder both copy). Same posture as the main app.
+      plain.fill(0);
+      jobDone = ok = true;
+    } catch (err) {
+      show('err', err && err.message ? err.message : String(err));
+    } finally {
+      btn.disabled = false;
+      $('go-icon').innerHTML = ICON_UNLOCK;
+      // Never leave the password sitting in the field. This tool is meant for
+      // borrowed and air-gapped machines — exactly where that matters most.
+      $('p').value = '';
+      // After a success the form starts over: the file and the key file are
+      // put away with the password. After a failure they stay, so only the
+      // password needs retyping.
+      if (ok) {
+        clearKeyZone();
+        if (mode === 'file') clearMainZone();
+        if (fileDone) flashDone();
+      }
+    }
+  };
+})();
+</script>
+</body>
+</html>
