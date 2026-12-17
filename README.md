@@ -6,8 +6,6 @@
 
 Avec HideIt, les données restent sur l'appareil de l'utilisateur : aucun fichier n'est envoyé vers un serveur.
 
-<p align="center">
-  <img width="800" alt="Interface de HideIt : chiffrement et déchiffrement de fichiers" src="docs/hero.png">
 </p>
 
 ## Objectif du projet
